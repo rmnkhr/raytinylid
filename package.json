@@ -1,0 +1,133 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "offline-dictation",
+  "title": "Offline Dictation",
+  "description": "Fully offline dictation. tinylid detects the spoken language, tinyasr transcribes, and the text is pasted into the frontmost app.",
+  "icon": "extension-icon.png",
+  "author": "roman_khrupa",
+  "platforms": [
+    "macOS"
+  ],
+  "license": "GPL-3.0-or-later",
+  "commands": [
+    {
+      "name": "dictate",
+      "title": "Dictate",
+      "subtitle": "Offline",
+      "description": "Start recording. Run again to stop, transcribe offline and paste the text.",
+      "mode": "no-view"
+    },
+    {
+      "name": "live-dictate",
+      "title": "Live Dictation",
+      "subtitle": "Offline",
+      "description": "Shows the text live while you speak. Press Enter to paste it into the active app.",
+      "mode": "view"
+    },
+    {
+      "name": "detect-language",
+      "title": "Detect Spoken Language",
+      "subtitle": "Offline",
+      "description": "Start recording. Run again to stop and show the detected language (tinylid only, no transcription).",
+      "mode": "no-view"
+    }
+  ],
+  "preferences": [
+    {
+      "name": "modelPack",
+      "type": "dropdown",
+      "title": "Default Model Pack",
+      "description": "Used when the detected language is not covered by another pack. Packs are downloaded on first use (~30 MB each).",
+      "required": false,
+      "default": "en-ru-uk",
+      "data": [
+        {
+          "title": "English, Russian, Ukrainian",
+          "value": "en-ru-uk"
+        },
+        {
+          "title": "English, Spanish, Italian, Portuguese",
+          "value": "en-es-it-pt"
+        },
+        {
+          "title": "French, German",
+          "value": "fr-de"
+        },
+        {
+          "title": "Polish, Czech, Slovak",
+          "value": "pl-cs-sk"
+        },
+        {
+          "title": "Turkish, Azerbaijani",
+          "value": "tr-az"
+        },
+        {
+          "title": "Chinese",
+          "value": "zh"
+        },
+        {
+          "title": "Arabic",
+          "value": "ar"
+        },
+        {
+          "title": "Hindi, Marathi, Urdu",
+          "value": "hi-mr-ur"
+        },
+        {
+          "title": "Indonesian, Malay",
+          "value": "id-ms"
+        },
+        {
+          "title": "English, Persian",
+          "value": "en-fa"
+        },
+        {
+          "title": "English, Khmer",
+          "value": "en-km"
+        },
+        {
+          "title": "Uzbek",
+          "value": "uz"
+        }
+      ]
+    },
+    {
+      "name": "allowedLanguages",
+      "type": "textfield",
+      "title": "Allowed Languages",
+      "description": "Comma-separated ISO codes to restrict detection to, e.g. en,uk,ru. Empty = all.",
+      "default": "",
+      "required": false
+    },
+    {
+      "name": "ffmpegPath",
+      "type": "textfield",
+      "title": "ffmpeg Path",
+      "description": "Used to record from the microphone (brew install ffmpeg).",
+      "default": "/opt/homebrew/bin/ffmpeg",
+      "required": false
+    },
+    {
+      "name": "audioDevice",
+      "type": "textfield",
+      "title": "Microphone",
+      "description": "avfoundation audio device: index (0, 1, ...) or \"default\". List: ffmpeg -f avfoundation -list_devices true -i \"\"",
+      "default": "default",
+      "required": false
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.100.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.6.0"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "lint": "ray lint",
+    "build:wasm": "bash scripts/build-wasm.sh"
+  }
+}
