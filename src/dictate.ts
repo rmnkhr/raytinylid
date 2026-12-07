@@ -1,5 +1,5 @@
-import { dictate, toggle } from "./session";
+import { toggleDictation } from "./dzyn";
 
 export default async function Command() {
-  await toggle(dictate);
+  await toggleDictation();
 }
