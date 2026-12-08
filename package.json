@@ -1,28 +1,21 @@
 {
   "$schema": "https://www.raycast.com/schemas/extension.json",
   "name": "offline-dictation",
-  "title": "Dzyn Dictation",
-  "description": "Start offline dictation with Dzyn, the on-device streaming dictation app for Mac. Live text appears under the notch and is typed into the field you are in.",
+  "title": "Live Dictation",
+  "description": "Offline live dictation: words appear as you speak (Dzyn's engine, tinyasr). Press Return to insert the text into the app you were in.",
   "icon": "extension-icon.png",
   "author": "roman_khrupa",
   "platforms": [
     "macOS"
   ],
-  "license": "MIT",
+  "license": "GPL-3.0-or-later",
   "commands": [
     {
-      "name": "dictate",
-      "title": "Dictate",
-      "subtitle": "Dzyn",
-      "description": "Starts Dzyn dictation (run again to finish). Opens Dzyn first if it is not running.",
-      "mode": "no-view"
-    },
-    {
-      "name": "open-dzyn",
-      "title": "Open Dzyn",
-      "subtitle": "Dzyn",
-      "description": "Opens or focuses the Dzyn app.",
-      "mode": "no-view"
+      "name": "live-dictate",
+      "title": "Live Dictation",
+      "subtitle": "Offline",
+      "description": "Shows your words live. Return inserts them into the active app and closes the view.",
+      "mode": "view"
     }
   ],
   "dependencies": {
@@ -36,6 +29,43 @@
   "scripts": {
     "build": "ray build -e dist",
     "dev": "ray develop",
-    "lint": "ray lint"
-  }
+    "lint": "ray lint",
+    "build:helper": "bash scripts/build-helper.sh"
+  },
+  "preferences": [
+    {
+      "name": "language",
+      "type": "dropdown",
+      "title": "Language",
+      "description": "Languages the speech model listens for.",
+      "required": false,
+      "default": "auto",
+      "data": [
+        {
+          "title": "Automatic (English, Russian, Ukrainian)",
+          "value": "auto"
+        },
+        {
+          "title": "Ukrainian and English",
+          "value": "ukEn"
+        },
+        {
+          "title": "Russian and English",
+          "value": "ruEn"
+        },
+        {
+          "title": "English",
+          "value": "en"
+        },
+        {
+          "title": "Russian",
+          "value": "ru"
+        },
+        {
+          "title": "Ukrainian",
+          "value": "uk"
+        }
+      ]
+    }
+  ]
 }
