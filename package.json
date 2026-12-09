@@ -15,7 +15,7 @@
       "title": "Live Dictation",
       "subtitle": "Offline",
       "description": "Shows your words live. Return inserts them into the active app and closes the view.",
-      "mode": "view"
+      "mode": "no-view"
     }
   ],
   "dependencies": {

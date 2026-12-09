@@ -1,17 +1,12 @@
 # Live Dictation (Raycast)
 
-Offline live dictation for Raycast. Your words appear in the Raycast window as you speak; press **Return** and the whole
-text is inserted into the app you were in and the view closes (**Esc** discards it).
+Offline live dictation for Raycast. The **Live Dictation** command opens our own small window (no Dzyn app needed):
+your words appear as you speak, with the detected language. Press **Return** and the text is inserted into the app you
+were in; **Esc** discards it.
 
-It runs Dzyn's engine: a small command-line tool, `dzyn-live`, built from a fork of
-[Dzyn](https://github.com/polodarb/Dzyn) (microphone capture, word assembly and punctuation) on top of
-[tinyasr](https://github.com/dkaraush/tinyasr). Nothing leaves your Mac. English, Ukrainian and Russian.
-
-## Use
-
-- **Live Dictation** command: speak, watch the text appear (final words plain, words that may still change in italics),
-  then **Return** to insert, **Cmd+C** to copy and close, **Cmd+R** to start over. Bind a hotkey to the command.
-- Preference **Language**: automatic, or restrict to Ukrainian/Russian/English pairs.
+The window is `LiveDictation.app`, built from a fork of [Dzyn](https://github.com/polodarb/Dzyn) (microphone capture,
+word assembly, punctuation) on top of [tinyasr](https://github.com/dkaraush/tinyasr). Nothing leaves your Mac.
+English, Ukrainian and Russian. Preference **Language**: automatic, or restrict to a pair. Bind a hotkey to the command.
 
 ## Build
 
@@ -21,12 +16,11 @@ Apple Silicon, macOS 15+, Xcode (Swift 6) and [Rust](https://rustup.rs):
 git clone https://github.com/polodarb/Dzyn dzyn      # or your fork
 (cd dzyn && ./scripts/setup_tinyasr.sh)               # fetches and builds tinyasr, unpacks the models
 npm install
-npm run build:helper                                  # builds assets/dzyn-live and copies the models
+npm run build:helper                                  # builds assets/LiveDictation.app and copies the models
 npm run dev
 ```
 
-Raycast needs the Microphone permission (it already has it if you use Raycast's own dictation).
-`dzyn/Sources/dzyn-live/main.swift` documents the helper's JSON-lines protocol.
+Allow the Microphone for Raycast (it has it if you use Raycast's own dictation). Source: `dzyn/Sources/LiveDictation/main.swift`.
 
 ## License
 
