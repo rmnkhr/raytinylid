@@ -1,0 +1,701 @@
+diff --git a/Package.swift b/Package.swift
+index ca5157e..3c55eef 100644
+--- a/Package.swift
++++ b/Package.swift
+@@ -21,6 +21,8 @@ let package = Package(
+                                            "-Xlinker", "15.0", "-Xlinker", "27.0"])]
+         ),
+         .executableTarget(name: "dzyn-probe", dependencies: ["DzynCore"]),
++        .executableTarget(name: "dzyn-live", dependencies: ["DzynCore"]),
++        .executableTarget(name: "LiveDictation", dependencies: ["DzynCore"]),
+         .testTarget(name: "DzynCoreTests", dependencies: ["DzynCore"]),
+     ],
+     swiftLanguageModes: [.v5]
+diff --git a/Sources/Dzyn/Dictation/DictationService.swift b/Sources/Dzyn/Dictation/DictationService.swift
+index 3e643f2..fb5f45d 100644
+--- a/Sources/Dzyn/Dictation/DictationService.swift
++++ b/Sources/Dzyn/Dictation/DictationService.swift
+@@ -30,6 +30,7 @@ final class DictationService {
+ 
+     func start() {
+         AVCaptureDevice.requestAccess(for: .audio) { _ in }
++        overlay.insertOnReturn = { [settings] in settings.insertOnReturn }
+         overlay.prepare()
+         loadEngine()
+     }
+@@ -72,6 +73,7 @@ final class DictationService {
+                 let controller = DictationController(
+                     engine: engine, mic: MicCapture(), sink: sink, ui: overlay,
+                     languages: { settings.language.codes },
++                    insertOnReturn: { settings.insertOnReturn },
+                     queue: { [engineQueue] work in engineQueue.async(execute: work) })
+                 controller.onAbort = { [weak self] in DispatchQueue.main.async { self?.monitor?.dictationEnded() } }
+                 controller.onFinished = { [weak self] text in DispatchQueue.main.async { self?.history.add(text) } }
+diff --git a/Sources/Dzyn/Features/Settings/SettingsView.swift b/Sources/Dzyn/Features/Settings/SettingsView.swift
+index 3ff7627..74dd494 100644
+--- a/Sources/Dzyn/Features/Settings/SettingsView.swift
++++ b/Sources/Dzyn/Features/Settings/SettingsView.swift
+@@ -28,10 +28,13 @@ struct SettingsView: View {
+             Picker("Dictation key", selection: $model.key) {
+                 ForEach(DictationKey.allCases, id: \.self) { Text($0.title).tag($0) }
+             }
++            Toggle("Insert when I press Return", isOn: $model.insertOnReturn)
+         } header: {
+             Text("Dictation")
+         } footer: {
+-            Text(model.key.usage).foregroundStyle(.secondary)
++            Text(model.key.usage + (model.insertOnReturn
++                 ? " Text waits under the notch: Return inserts it into the app you are in, Esc discards it."
++                 : "")).foregroundStyle(.secondary)
+         }
+     }
+ 
+diff --git a/Sources/Dzyn/Overlay/Capsule.swift b/Sources/Dzyn/Overlay/Capsule.swift
+index 0bb9b72..e8b70cf 100644
+--- a/Sources/Dzyn/Overlay/Capsule.swift
++++ b/Sources/Dzyn/Overlay/Capsule.swift
+@@ -28,6 +28,7 @@ final class CapsuleState: ObservableObject {
+     @Published var level: Float = 0
+     @Published var isNotice = false
+     @Published var heardText = false
++    @Published var insertOnReturn = true
+ }
+ 
+ struct StripView: View {
+@@ -59,6 +60,13 @@ struct StripView: View {
+             }
+             .frame(width: 440, height: 66, alignment: .top)
+             .padding(.top, state.topInset + 26)
++            if state.heardText && !state.isNotice && state.insertOnReturn {
++                Text("↩ insert   ⎋ cancel")
++                    .font(.system(size: 11, weight: .medium, design: .rounded))
++                    .opacity(0.55)
++                    .padding(.top, state.topInset + 26 + 70)
++                    .transition(.opacity)
++            }
+         }
+         .font(.system(size: 16, weight: .medium, design: .rounded))
+         .foregroundStyle(.white)
+@@ -103,6 +111,8 @@ final class CapsulePanel: DictationUI {
+     private var generation = 0
+     private var shown = false
+     private var presentations = 0
++    /// Whether text waits for Return (the hint under the words depends on it).
++    var insertOnReturn: () -> Bool = { true }
+ 
+     /// Builds the panel and draws its pictures ahead of the first dictation.
+     func prepare() {
+@@ -119,6 +129,7 @@ final class CapsulePanel: DictationUI {
+             state.isNotice = false
+             state.committed = committed
+             state.partial = partial
++            state.insertOnReturn = insertOnReturn()
+             if !committed.isEmpty || !partial.isEmpty { state.heardText = true }
+             state.level = level
+             present()
+diff --git a/Sources/Dzyn/Window/AppModel.swift b/Sources/Dzyn/Window/AppModel.swift
+index b4ba7df..5120c2e 100644
+--- a/Sources/Dzyn/Window/AppModel.swift
++++ b/Sources/Dzyn/Window/AppModel.swift
+@@ -23,6 +23,10 @@ final class AppModel {
+         }
+     }
+ 
++    var insertOnReturn: Bool {
++        didSet { settings.insertOnReturn = insertOnReturn }
++    }
++
+     var keepsHistory: Bool {
+         didSet { settings.keepHistory = keepsHistory }
+     }
+@@ -42,6 +46,7 @@ final class AppModel {
+         (self.settings, self.history, self.dictation) = (settings, history, dictation)
+         language = settings.language
+         key = settings.key
++        insertOnReturn = settings.insertOnReturn
+         keepsHistory = settings.keepHistory
+         retention = settings.retention
+     }
+diff --git a/Sources/DzynCore/DictationController.swift b/Sources/DzynCore/DictationController.swift
+index b915e85..4ec392d 100644
+--- a/Sources/DzynCore/DictationController.swift
++++ b/Sources/DzynCore/DictationController.swift
+@@ -13,7 +13,8 @@ public final class DictationController {
+     private struct Dictation {
+         let id: Int
+         let session: SpeechSession
+-        let start: FocusSnapshot
++        var start: FocusSnapshot
++        let review: Bool        // text waits for Return (or the key) and is inserted in one piece
+         var confirmed = false
+         var waiting = ""        // committed before the gesture was confirmed
+         var committed = ""      // everything final so far
+@@ -29,6 +30,7 @@ public final class DictationController {
+     private let sink: TextSink
+     private let ui: DictationUI
+     private let languages: () -> [String]
++    private let insertOnReturn: () -> Bool
+     private let queue: (@escaping () -> Void) -> Void
+     private var current: Dictation?
+     private var count = 0
+@@ -40,8 +42,10 @@ public final class DictationController {
+     public var onFinished: ((String) -> Void)?
+ 
+     public init(engine: SpeechEngine, mic: MicSource, sink: TextSink, ui: DictationUI,
+-                languages: @escaping () -> [String], queue: @escaping (@escaping () -> Void) -> Void) {
++                languages: @escaping () -> [String], insertOnReturn: @escaping () -> Bool = { false },
++                queue: @escaping (@escaping () -> Void) -> Void) {
+         (self.engine, self.mic, self.sink, self.ui, self.languages, self.queue) = (engine, mic, sink, ui, languages, queue)
++        self.insertOnReturn = insertOnReturn
+     }
+ 
+     public func handle(_ o: GestureOutput) {
+@@ -52,9 +56,11 @@ public final class DictationController {
+             case .finish: finish()
+             case .cancel: cancel()
+             case .chord:
+-                // a key combination, not speech, unless text is already in the field
++                // a key combination, not speech, unless text is already in the field; text that waits for Return
++                // is not in any field yet, so switching apps or clicking around is how you choose where it goes
++                if current?.review == true { break }
+                 if current?.inserted.isEmpty == true { cancel() } else { hold(.userInterfered); finish() }
+-            case .interrupt: hold(.userInterfered)
++            case .interrupt: if current?.review != true { hold(.userInterfered) }
+             }
+         }
+     }
+@@ -77,7 +83,7 @@ public final class DictationController {
+         }
+         do {
+             let session = try engine.makeSession(languages: languages(), startLanguage: lastLanguage)
+-            current = Dictation(id: id, session: session, start: sink.snapshot())
++            current = Dictation(id: id, session: session, start: sink.snapshot(), review: insertOnReturn())
+         } catch {
+             mic.stop()
+             ui.show(.engineFailed(error.localizedDescription))
+@@ -112,6 +118,7 @@ public final class DictationController {
+                 let text = assemble(words)
+                 guard !text.isEmpty else { continue }
+                 current?.committed += text + " "
++                if current?.review == true { continue }
+                 if current?.confirmed == true { emit(text + " ") } else { current?.waiting += text + " " }
+             case .partial(let open, let tail):
+                 current?.partial = assemble(open + tail)
+@@ -160,6 +167,11 @@ public final class DictationController {
+         var failure = failure
+         do { process(try session.finish()) } catch { failure = .engineFailed(error.localizedDescription) }
+         if current?.committed.isEmpty == false { lastLanguage = session.language }
++        if let d = current, d.review, !d.committed.isEmpty {
++            // where the text goes is decided now, by where you are when you press Return
++            current?.start = sink.snapshot()
++            emit(d.committed)
++        }
+         end(failure: failure)
+     }
+ 
+diff --git a/Sources/DzynCore/GestureMachine.swift b/Sources/DzynCore/GestureMachine.swift
+index d7aa042..56fe3f7 100644
+--- a/Sources/DzynCore/GestureMachine.swift
++++ b/Sources/DzynCore/GestureMachine.swift
+@@ -1,6 +1,6 @@
+ import Foundation
+ 
+-public enum GestureInput: Equatable { case keyDown, keyUp, otherKey, mouseDown, escape, tick, tapLost }
++public enum GestureInput: Equatable { case keyDown, keyUp, otherKey, mouseDown, escape, enter, tick, tapLost }
+ 
+ /// `confirm`: this is certainly a dictation, text may be inserted.
+ public enum GestureOutput: Equatable { case start, confirm, finish, cancel(silent: Bool), chord, interrupt }
+@@ -39,6 +39,15 @@ public struct GestureMachine {
+         case (_, .escape):
+             state = .idle
+             return [.cancel(silent: false)]
++        case (_, .enter):
++            // Return ends a dictation like releasing the key does, and inserts what was heard
++            let confirmed: Bool
++            switch state {
++            case .holding, .handsFree: confirmed = true
++            default: confirmed = false
++            }
++            state = .idle
++            return confirmed ? [.finish] : [.confirm, .finish]
+ 
+         case (.pressed(let t0), .tick) where t - t0 >= Self.tap:
+             state = .holding(t0)
+diff --git a/Sources/DzynCore/HotkeyMonitor.swift b/Sources/DzynCore/HotkeyMonitor.swift
+index 4441c6a..2a05c0a 100644
+--- a/Sources/DzynCore/HotkeyMonitor.swift
++++ b/Sources/DzynCore/HotkeyMonitor.swift
+@@ -56,6 +56,7 @@ public func classify(_ e: RawKeyEvent, key: DictationKey, active: Bool) -> (inpu
+         if key == .microphone && e.keyCode == key.keyCode { return (e.isRepeat ? nil : .keyDown, true) }
+         if key == .fn && e.keyCode == 179 { return (nil, false) }  // the globe key's own key event
+         if e.keyCode == 53 && active { return (.escape, true) }
++        if (e.keyCode == 36 || e.keyCode == 76) && active { return (.enter, true) }  // Return, keypad Enter
+         return (.otherKey, false)
+     case .keyUp:
+         if key == .microphone && e.keyCode == key.keyCode { return (.keyUp, true) }
+diff --git a/Sources/DzynCore/Settings.swift b/Sources/DzynCore/Settings.swift
+index 679cd1c..a2c47a9 100644
+--- a/Sources/DzynCore/Settings.swift
++++ b/Sources/DzynCore/Settings.swift
+@@ -30,6 +30,13 @@ public final class Settings {
+         set { defaults.set(newValue.rawValue, forKey: "key") }
+     }
+ 
++    /// Hold what was said under the notch until Return, then insert it all at once (Esc cancels).
++    /// Off: each finished sentence is typed as you speak.
++    public var insertOnReturn: Bool {
++        get { defaults.object(forKey: "insertOnReturn") as? Bool ?? true }
++        set { defaults.set(newValue, forKey: "insertOnReturn") }
++    }
++
+     public var keepHistory: Bool {
+         get { defaults.object(forKey: "keepHistory") as? Bool ?? true }
+         set { defaults.set(newValue, forKey: "keepHistory") }
+diff --git a/Sources/LiveDictation/Overlay b/Sources/LiveDictation/Overlay
+new file mode 120000
+index 0000000..cb44fc0
+--- /dev/null
++++ b/Sources/LiveDictation/Overlay
+@@ -0,0 +1 @@
++../Dzyn/Overlay
+\ No newline at end of file
+diff --git a/Sources/LiveDictation/main.swift b/Sources/LiveDictation/main.swift
+new file mode 100644
+index 0000000..76fa491
+--- /dev/null
++++ b/Sources/LiveDictation/main.swift
+@@ -0,0 +1,191 @@
++import AppKit
++import DzynCore
++import SwiftUI
++
++// LiveDictation: a small window that listens, shows what you say as you say it, and on Return prints the text and quits.
++//
++//   LiveDictation --models <dir> [--lang auto|ru|uk|en|ruEn|ukEn] [--wav file.wav]
++//
++// stdout, one JSON object per line: {"type":"ready"}, {"type":"final","text":"…"} (Return), {"type":"cancel"} (Escape),
++// {"type":"error","message":"…"}. Inserting the text is up to whoever launched it.
++
++let arguments = Array(CommandLine.arguments.dropFirst())
++func option(_ name: String) -> String? {
++    guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
++    return arguments[i + 1]
++}
++
++func send(_ object: [String: Any]) {
++    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
++    FileHandle.standardOutput.write(data + Data("\n".utf8))
++}
++
++func fail(_ message: String) -> Never {
++    send(["type": "error", "message": message])
++    exit(1)
++}
++
++final class Dictation {
++    let overlay = CapsulePanel()
++    var lastLevelValue: Float = 0
++    let queue = DispatchQueue(label: "live-dictation", qos: .userInteractive)
++    let engine: TinyASREngine
++    let session: SpeechSession
++    let mic = MicCapture()
++    var committed = "", partial = "", finished = false, lastLevel = Date.distantPast
++
++    init(models: String, codes: [String]) throws {
++        engine = try TinyASREngine(modelsDirectory: URL(fileURLWithPath: models), threads: engineThreadCount())
++        session = try engine.makeSession(languages: codes, startLanguage: nil)
++    }
++
++    func start(wav: String?) {
++        if let wav {
++            do {
++                let samples = try readWav16kMono(URL(fileURLWithPath: wav))
++                send(["type": "ready"])
++                queue.async {
++                    var i = 0
++                    while i < samples.count && !self.finished {
++                        let chunk = Array(samples[i..<min(i + 1600, samples.count)])
++                        self.hear(chunk, level: level(of: chunk))
++                        i += 1600
++                        Thread.sleep(forTimeInterval: 0.1)
++                    }
++                }
++            } catch { fail("Cannot read \(wav): \(error)") }
++            return
++        }
++        do {
++            try mic.start(
++                onSamples: { s, l in self.queue.async { self.hear(s, level: l) } },
++                onFailure: { e in self.queue.async { fail("Microphone: \(e.localizedDescription)") } })
++            send(["type": "ready"])
++        } catch { fail("Microphone: \(error.localizedDescription)") }
++    }
++
++    private func process(_ events: [EngineEvent]) {
++        for event in events {
++            switch event {
++            case .commit(let words):
++                partial = ""
++                let text = assemble(words)
++                if !text.isEmpty { committed += text + " " }
++            case .partial(let open, let tail): partial = assemble(open + tail)
++            case .language, .endOfTurn: break
++            }
++        }
++    }
++
++    private func publish(level: Float? = nil) {
++        let (c, p) = (committed, partial)
++        if let level { lastLevelValue = level }
++        let l = lastLevelValue
++        DispatchQueue.main.async { self.overlay.showListening(committed: c, partial: p, level: l) }
++    }
++
++    private func hear(_ samples: [Float], level: Float) {
++        guard !finished else { return }
++        do { process(try session.push(samples)) } catch { fail("Speech engine failed: \(error)") }
++        publish(level: level)
++    }
++
++    /// Ends the dictation and gives back all the text.
++    func finish(_ done: @escaping (String) -> Void) {
++        queue.async {
++            guard !self.finished else { return }
++            self.finished = true
++            self.mic.stop()
++            do { self.process(try self.session.finish()) } catch { fail("Speech engine failed: \(error)") }
++            done(String(self.committed.dropLast()))
++        }
++    }
++}
++
++// MARK: app
++
++final class Panel: NSPanel {
++    override var canBecomeKey: Bool { true }
++}
++
++final class Delegate: NSObject, NSApplicationDelegate {
++    let dictation: Dictation
++    var panel: Panel!
++    var closing = false
++
++    init(_ dictation: Dictation) { self.dictation = dictation }
++
++    func applicationDidFinishLaunching(_ note: Notification) {
++        // Dzyn's capsule never takes focus, so keys come to a window of ours that nobody can see.
++        panel = Panel(contentRect: NSRect(x: 0, y: 0, width: 1, height: 1), styleMask: [.borderless],
++                      backing: .buffered, defer: false)
++        panel.alphaValue = 0.01
++        panel.isOpaque = false
++        panel.backgroundColor = .clear
++        panel.ignoresMouseEvents = true
++        panel.level = .floating
++        NSApp.activate(ignoringOtherApps: true)
++        panel.makeKeyAndOrderFront(nil)
++        dictation.overlay.insertOnReturn = { true }
++        dictation.overlay.prepare()
++        dictation.overlay.showListening(committed: "", partial: "", level: 0)
++        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [self] event in
++            switch event.keyCode {
++            case 36, 76: insert(); return nil
++            case 53: cancel(); return nil
++            default: return event
++            }
++        }
++        dictation.start(wav: option("--wav"))
++    }
++
++    func insert() {
++        guard !closing else { return }
++        closing = true
++        panel.orderOut(nil)
++        dictation.overlay.hide()
++        dictation.finish { text in
++            send(["type": "final", "text": text])
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(0) }
++        }
++    }
++
++    func cancel() {
++        guard !closing else { return }
++        closing = true
++        panel.orderOut(nil)
++        dictation.mic.stop()
++        dictation.overlay.hide()
++        send(["type": "cancel"])
++        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { exit(0) }
++    }
++
++    func applicationDidResignActive(_ note: Notification) { if !closing { cancel() } }
++}
++
++var signalSources: [DispatchSourceSignal] = []
++
++guard let models = option("--models") else { fail("usage: LiveDictation --models <dir> [--lang auto] [--wav file]") }
++let codes: [String] = {
++    let value = option("--lang") ?? "auto"
++    if let choice = LanguageChoice(rawValue: value) { return choice.codes }
++    return value.split(separator: ",").map(String.init)
++}()
++
++do {
++    let dictation = try Dictation(models: models, codes: codes)
++    let app = NSApplication.shared
++    app.setActivationPolicy(.accessory)
++    let delegate = Delegate(dictation)
++    app.delegate = delegate
++    for number in [SIGINT, SIGTERM] {
++        signal(number, SIG_IGN)
++        let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
++        source.setEventHandler { delegate.cancel() }
++        source.resume()
++        signalSources.append(source)
++    }
++    app.run()
++} catch { fail("Speech model failed to load: \(error)") }
++
++
+diff --git a/Sources/dzyn-live/main.swift b/Sources/dzyn-live/main.swift
+new file mode 100644
+index 0000000..b72ba45
+--- /dev/null
++++ b/Sources/dzyn-live/main.swift
+@@ -0,0 +1,135 @@
++import DzynCore
++import Foundation
++
++// dzyn-live: Dzyn's microphone + speech engine as a command-line tool, for the Raycast extension.
++//
++//   dzyn-live --models <dir> [--lang auto|ru|uk|en|ru,en] [--wav file.wav]
++//
++// Prints one JSON object per line on stdout:
++//   {"type":"ready"}
++//   {"type":"update","committed":"…","partial":"…","lang":"en"}   the text so far (final words, words that may change)
++//   {"type":"level","level":0.4}                                    microphone loudness, up to 10 times a second
++//   {"type":"final","text":"…"}                                     after "stop" on stdin, stdin closing, SIGINT or SIGTERM
++//   {"type":"error","message":"…"}
++// With --wav the file is fed in place of the microphone (for tests).
++
++let arguments = Array(CommandLine.arguments.dropFirst())
++func option(_ name: String) -> String? {
++    guard let i = arguments.firstIndex(of: name), i + 1 < arguments.count else { return nil }
++    return arguments[i + 1]
++}
++
++let output = FileHandle.standardOutput
++func send(_ object: [String: Any]) {
++    guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
++    output.write(data + Data("\n".utf8))
++}
++
++func fail(_ message: String) -> Never {
++    send(["type": "error", "message": message])
++    exit(1)
++}
++
++guard let models = option("--models") else { fail("usage: dzyn-live --models <dir> [--lang auto] [--wav file]") }
++let codes: [String] = {
++    let value = option("--lang") ?? "auto"
++    if let choice = LanguageChoice(rawValue: value) { return choice.codes }
++    return value.split(separator: ",").map(String.init)
++}()
++
++let engine: TinyASREngine
++let session: SpeechSession
++do {
++    engine = try TinyASREngine(modelsDirectory: URL(fileURLWithPath: models), threads: engineThreadCount())
++    session = try engine.makeSession(languages: codes, startLanguage: nil)
++} catch {
++    fail("Speech model failed to load: \(error)")
++}
++
++// All state lives on this queue; audio callbacks arrive on audio threads.
++let queue = DispatchQueue(label: "dzyn-live", qos: .userInteractive)
++var committed = "", partial = "", lastSent = ("", ""), lastLevel = Date.distantPast
++let mic = MicCapture()
++var finished = false
++
++/// Same assembly as Dzyn's DictationController: final words are appended, the rest may still change.
++func process(_ events: [EngineEvent]) {
++    for event in events {
++        switch event {
++        case .commit(let words):
++            partial = ""
++            let text = assemble(words)
++            if !text.isEmpty { committed += text + " " }
++        case .partial(let open, let tail):
++            partial = assemble(open + tail)
++        case .language, .endOfTurn:
++            break
++        }
++    }
++}
++
++func sendUpdate() {
++    guard (committed, partial) != lastSent else { return }
++    lastSent = (committed, partial)
++    send(["type": "update", "committed": committed, "partial": partial, "lang": session.language])
++}
++
++func hear(_ samples: [Float], level: Float) {
++    guard !finished else { return }
++    do { process(try session.push(samples)) } catch { fail("Speech engine failed: \(error)") }
++    sendUpdate()
++    if Date().timeIntervalSince(lastLevel) > 0.1 {
++        lastLevel = Date()
++        send(["type": "level", "level": Double(level)])
++    }
++}
++
++func finish() {
++    guard !finished else { return }
++    finished = true
++    mic.stop()
++    do { process(try session.finish()) } catch { fail("Speech engine failed: \(error)") }
++    sendUpdate()
++    send(["type": "final", "text": String(committed.dropLast())])
++    exit(0)
++}
++
++if let wav = option("--wav") {
++    // Test mode: feed a file at about real time, then finish.
++    do {
++        let samples = try readWav16kMono(URL(fileURLWithPath: wav))
++        send(["type": "ready"])
++        queue.async {
++            var i = 0
++            while i < samples.count {
++                let chunk = Array(samples[i..<min(i + 1600, samples.count)])
++                hear(chunk, level: level(of: chunk))
++                i += 1600
++                Thread.sleep(forTimeInterval: 0.1)
++            }
++            finish()
++        }
++    } catch { fail("Cannot read \(wav): \(error)") }
++} else {
++    do {
++        try mic.start(
++            onSamples: { samples, level in queue.async { hear(samples, level: level) } },
++            onFailure: { error in queue.async { fail("Microphone: \(error.localizedDescription)") } })
++        send(["type": "ready"])
++    } catch { fail("Microphone: \(error.localizedDescription)") }
++}
++
++// Stop on "stop", on stdin closing (the parent went away) or on a termination signal.
++Thread.detachNewThread {
++    while let line = readLine() { if line.hasPrefix("stop") { break } }
++    queue.async { finish() }
++}
++var signalSources: [DispatchSourceSignal] = []  // kept alive for the life of the process
++for number in [SIGINT, SIGTERM] {
++    signal(number, SIG_IGN)
++    let source = DispatchSource.makeSignalSource(signal: number, queue: queue)
++    source.setEventHandler { finish() }
++    source.resume()
++    signalSources.append(source)
++}
++dispatchMain()
+diff --git a/Tests/DzynCoreTests/ControllerTests.swift b/Tests/DzynCoreTests/ControllerTests.swift
+index d76fa86..28bcb6d 100644
+--- a/Tests/DzynCoreTests/ControllerTests.swift
++++ b/Tests/DzynCoreTests/ControllerTests.swift
+@@ -230,3 +230,47 @@ import Testing
+     r.controller.handle(.finish)
+     #expect(r.finished.values == [])
+ }
++
++@Test func returnModeInsertsEverythingAtOnce() {
++    let r = Rig(insertOnReturn: true)
++    r.controller.handle(.start); r.controller.handle(.confirm)
++    r.hear(commit("Привет."))
++    r.hear(commit("Как", "дела?"))
++    #expect(r.sink.inserted == [])  // nothing is typed while speaking
++    r.session.finishResult = [commit("Пока.")]
++    r.controller.handle(.finish)
++    #expect(r.sink.inserted == ["Привет. Как дела? Пока. "])
++    #expect(r.finished.values == ["Привет. Как дела? Пока."])
++    #expect(r.ui.hidden && !r.mic.running)
++}
++
++@Test func returnModeEscapeInsertsNothing() {
++    let r = Rig(insertOnReturn: true)
++    r.controller.handle(.start); r.controller.handle(.confirm)
++    r.hear(commit("Лишнее."))
++    r.controller.handle(.cancel(silent: false))
++    #expect(r.sink.inserted == [] && r.sink.copied == [])
++    #expect(r.ui.hidden)
++}
++
++@Test func returnModeFollowsYouToAnotherApp() {
++    let r = Rig(insertOnReturn: true)
++    r.controller.handle(.start); r.controller.handle(.confirm)
++    r.hear(commit("Привет."))
++    r.controller.handle(.interrupt)
++    r.controller.handle(.chord)
++    r.sink.focus = FocusSnapshot(pid: 2, elementID: 9, editable: true, secureInput: false)  // you switched apps
++    r.controller.handle(.finish)
++    #expect(r.sink.inserted == ["Привет. "])  // into the app you are in when you press Return
++    #expect(r.sink.copied == [])
++}
++
++@Test func returnModeStillRefusesPasswordFields() {
++    let r = Rig(insertOnReturn: true)
++    r.controller.handle(.start); r.controller.handle(.confirm)
++    r.hear(commit("Секрет."))
++    r.sink.focus = FocusSnapshot(pid: 1, elementID: 1, editable: true, secureInput: true)
++    r.controller.handle(.finish)
++    #expect(r.sink.inserted == [])
++    #expect(r.finished.values == [])  // never remembered
++}
+diff --git a/Tests/DzynCoreTests/Fakes.swift b/Tests/DzynCoreTests/Fakes.swift
+index 7ff997d..ac8c366 100644
+--- a/Tests/DzynCoreTests/Fakes.swift
++++ b/Tests/DzynCoreTests/Fakes.swift
+@@ -85,9 +85,10 @@ struct Rig {
+     let finished = Counter()
+     let controller: DictationController
+ 
+-    init() {
++    init(insertOnReturn: Bool = false) {
+         engine.queued = [session]
+-        controller = DictationController(engine: engine, mic: mic, sink: sink, ui: ui, languages: { ["ru"] }, queue: { $0() })
++        controller = DictationController(engine: engine, mic: mic, sink: sink, ui: ui, languages: { ["ru"] },
++                                         insertOnReturn: { insertOnReturn }, queue: { $0() })
+         controller.onAbort = { [aborts] in aborts.add("abort") }
+         controller.onFinished = { [finished] in finished.add($0) }
+     }
+diff --git a/Tests/DzynCoreTests/GestureTests.swift b/Tests/DzynCoreTests/GestureTests.swift
+index f9edf84..9d19ed4 100644
+--- a/Tests/DzynCoreTests/GestureTests.swift
++++ b/Tests/DzynCoreTests/GestureTests.swift
+@@ -65,3 +65,14 @@ private func runLocking(_ steps: [(GestureInput, Double)]) -> (outputs: [Gesture
+     #expect(DictationKey.microphone.locksOnClick)
+     #expect(![DictationKey.fn, .rightOption, .rightCommand].contains { $0.locksOnClick })
+ }
++
++@Test func returnFinishesHandsFree() { #expect(run(handsFree + [(.enter, 5)]).outputs == [.start, .confirm, .finish]) }
++@Test func returnFinishesWhileHeld() {
++    let r = run(held + [(.enter, 2)])
++    #expect(r.outputs == [.start, .confirm, .finish])
++    #expect(!r.machine.isActive)
++}
++@Test func returnWhileIdleIsIgnored() { #expect(run([(.enter, 0)]).outputs == []) }
++@Test func returnBeforeTheHoldIsConfirmedStillConfirms() {
++    #expect(run([(.keyDown, 0), (.enter, 0.1)]).outputs == [.start, .confirm, .finish])
++}
+diff --git a/Tests/DzynCoreTests/HotkeyTests.swift b/Tests/DzynCoreTests/HotkeyTests.swift
+index 57c740c..0ea13b6 100644
+--- a/Tests/DzynCoreTests/HotkeyTests.swift
++++ b/Tests/DzynCoreTests/HotkeyTests.swift
+@@ -50,3 +50,9 @@ private func expect(_ e: RawKeyEvent, _ key: DictationKey = .microphone, active:
+ @Test func ownSyntheticEventsAreIgnored() {
+     expect(event(.keyDown, 0, tag: dzynEventTag), active: true, input: nil, swallow: false)
+ }
++
++@Test func returnIsTakenOnlyWhileDictating() {
++    expect(event(.keyDown, 36), active: true, input: .enter, swallow: true)
++    expect(event(.keyDown, 76), active: true, input: .enter, swallow: true)  // keypad Enter
++    expect(event(.keyDown, 36), input: .otherKey, swallow: false)
++}

@@ -13,7 +13,8 @@ English, Ukrainian and Russian. Preference **Language**: automatic, or restrict 
 Apple Silicon, macOS 15+, Xcode (Swift 6) and [Rust](https://rustup.rs):
 
 ```bash
-git clone https://github.com/polodarb/Dzyn dzyn      # or your fork
+git clone https://github.com/polodarb/Dzyn dzyn
+(cd dzyn && git checkout 1148380 && git apply ../patches/dzyn-live.patch)   # Return-to-insert + the LiveDictation app
 (cd dzyn && ./scripts/setup_tinyasr.sh)               # fetches and builds tinyasr, unpacks the models
 npm install
 npm run build:helper                                  # builds assets/LiveDictation.app and copies the models
